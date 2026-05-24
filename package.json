@@ -1,18 +1,22 @@
 {
   "name": "notion-obsidian-sync",
-  "version": "1.0.0",
-  "description": "Sync Notion pages from an 'Obsidian Sync Map' database into Obsidian vault Markdown files.",
+  "version": "2.0.0",
+  "description": "Sync Notion databases (Sync Map, Speech Registry, Meeting Log) into Obsidian vault Markdown files with Pathways Dashboard.",
   "type": "module",
   "main": "notion-obsidian-sync.js",
   "scripts": {
     "sync": "node notion-obsidian-sync.js",
-    "start": "node notion-obsidian-sync.js"
+    "start": "node notion-obsidian-sync.js",
+    "create-meeting-log": "node scripts/create-meeting-log.js"
   },
   "keywords": [
     "notion",
     "obsidian",
     "sync",
-    "markdown"
+    "markdown",
+    "toastmasters",
+    "speech-registry",
+    "meeting-log"
   ],
   "author": "Shah Saint-Cyr",
   "license": "MIT",
