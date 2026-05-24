@@ -1,0 +1,23 @@
+{
+  "name": "notion-obsidian-sync",
+  "version": "1.0.0",
+  "description": "Sync Notion pages from an 'Obsidian Sync Map' database into Obsidian vault Markdown files.",
+  "type": "module",
+  "main": "notion-obsidian-sync.js",
+  "scripts": {
+    "sync": "node notion-obsidian-sync.js",
+    "start": "node notion-obsidian-sync.js"
+  },
+  "keywords": [
+    "notion",
+    "obsidian",
+    "sync",
+    "markdown"
+  ],
+  "author": "Shah Saint-Cyr",
+  "license": "MIT",
+  "dependencies": {
+    "@notionhq/client": "^2.2.15",
+    "dotenv": "^16.4.7"
+  }
+}
