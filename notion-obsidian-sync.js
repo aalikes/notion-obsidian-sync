@@ -3,20 +3,28 @@
 /**
  * Notion → Obsidian Sync
  *
- * Reads the "Obsidian Sync Map" database in Notion and syncs every
- * row where Active === true into corresponding Markdown files in
- * your Obsidian vault.
+ * Syncs Notion databases into Markdown files in your Obsidian vault:
+ *   1. Obsidian Sync Map — arbitrary pages mapped to vault paths
+ *   2. Speech Registry   — Toastmasters speeches (from Voxaartisan)
+ *   3. Meeting Log       — Toastmasters meeting records
+ *   4. Pathways Dashboard — auto-generated rollup with Dataview queries
  *
  * Environment variables (see .env.example):
- *   NOTION_API_KEY              – Notion internal integration token
- *   OBSIDIAN_VAULT_PATH         – absolute path to the Obsidian vault root
+ *   NOTION_API_KEY                – Notion internal integration token
+ *   OBSIDIAN_VAULT_PATH           – absolute path to the Obsidian vault root
  *   OBSIDIAN_SYNC_MAP_DATABASE_ID – the Notion database ID for "Obsidian Sync Map"
+ *   NOTION_SPEECH_REGISTRY_DB_ID  – (optional) Speech Registry database ID
+ *   NOTION_MEETING_LOG_DB_ID      – (optional) Meeting Log database ID
+ *   SYNC_ALL_SPEECHES             – (optional) "true" to sync all speeches, not just checked ones
  */
 
 import "dotenv/config";
 import { Client } from "@notionhq/client";
-import fs from "node:fs";
-import path from "node:path";
+
+import { richTextToPlain, fetchAllChildren, blocksToMarkdown, writeMarkdown } from "./lib.js";
+import { syncSpeeches } from "./sync-speech-registry.js";
+import { syncMeetings } from "./sync-meeting-log.js";
+import { syncDashboard } from "./sync-dashboard.js";
 
 // ── Config ──────────────────────────────────────────────────────────
 const {
@@ -25,122 +33,25 @@ const {
   OBSIDIAN_SYNC_MAP_DATABASE_ID,
 } = process.env;
 
-if (!NOTION_API_KEY || !OBSIDIAN_VAULT_PATH || !OBSIDIAN_SYNC_MAP_DATABASE_ID) {
+if (!NOTION_API_KEY || !OBSIDIAN_VAULT_PATH) {
   console.error(
-    "Missing required env vars. Copy .env.example → .env and fill in the values."
+    "Missing required env vars: NOTION_API_KEY and OBSIDIAN_VAULT_PATH. Copy .env.example → .env and fill in the values."
   );
   process.exit(1);
 }
 
 const notion = new Client({ auth: NOTION_API_KEY });
 
-// ── Helpers ─────────────────────────────────────────────────────────
+// ── Sync Map (original behavior) ───────────────────────────────────
 
-/** Extracts plain text from a Notion rich-text array. */
-function richTextToPlain(richTextArray) {
-  if (!richTextArray) return "";
-  return richTextArray.map((t) => t.plain_text).join("");
-}
-
-/** Recursively fetches all children blocks of a Notion page/block. */
-async function fetchAllChildren(blockId) {
-  const blocks = [];
-  let cursor;
-  do {
-    const res = await notion.blocks.children.list({
-      block_id: blockId,
-      start_cursor: cursor,
-      page_size: 100,
-    });
-    blocks.push(...res.results);
-    cursor = res.has_more ? res.next_cursor : undefined;
-  } while (cursor);
-  return blocks;
-}
-
-/** Converts a flat list of Notion blocks into Markdown. */
-function blocksToMarkdown(blocks) {
-  const lines = [];
-
-  for (const block of blocks) {
-    switch (block.type) {
-      case "paragraph":
-        lines.push(richTextToPlain(block.paragraph.rich_text));
-        break;
-      case "heading_1":
-        lines.push(`# ${richTextToPlain(block.heading_1.rich_text)}`);
-        break;
-      case "heading_2":
-        lines.push(`## ${richTextToPlain(block.heading_2.rich_text)}`);
-        break;
-      case "heading_3":
-        lines.push(`### ${richTextToPlain(block.heading_3.rich_text)}`);
-        break;
-      case "bulleted_list_item":
-        lines.push(`- ${richTextToPlain(block.bulleted_list_item.rich_text)}`);
-        break;
-      case "numbered_list_item":
-        lines.push(`1. ${richTextToPlain(block.numbered_list_item.rich_text)}`);
-        break;
-      case "to_do": {
-        const checked = block.to_do.checked ? "x" : " ";
-        lines.push(`- [${checked}] ${richTextToPlain(block.to_do.rich_text)}`);
-        break;
-      }
-      case "toggle":
-        lines.push(`> ${richTextToPlain(block.toggle.rich_text)}`);
-        break;
-      case "quote":
-        lines.push(`> ${richTextToPlain(block.quote.rich_text)}`);
-        break;
-      case "code":
-        lines.push(
-          `\`\`\`${block.code.language || ""}\n${richTextToPlain(
-            block.code.rich_text
-          )}\n\`\`\``
-        );
-        break;
-      case "divider":
-        lines.push("---");
-        break;
-      case "callout":
-        lines.push(`> 💡 ${richTextToPlain(block.callout.rich_text)}`);
-        break;
-      case "image": {
-        const url =
-          block.image.type === "external"
-            ? block.image.external.url
-            : block.image.file.url;
-        const caption = richTextToPlain(block.image.caption);
-        lines.push(`![${caption}](${url})`);
-        break;
-      }
-      case "bookmark":
-        lines.push(`[${block.bookmark.url}](${block.bookmark.url})`);
-        break;
-      default:
-        // Unsupported block type — skip silently
-        break;
-    }
+async function syncSyncMap() {
+  if (!OBSIDIAN_SYNC_MAP_DATABASE_ID) {
+    console.log("   Sync Map skipped (OBSIDIAN_SYNC_MAP_DATABASE_ID not set).");
+    return { synced: 0, skipped: 0 };
   }
 
-  return lines.join("\n\n");
-}
+  console.log("🗺️   Syncing Obsidian Sync Map …");
 
-/** Ensures intermediate directories exist, then writes the file. */
-function writeMarkdown(relativePath, content) {
-  const fullPath = path.resolve(OBSIDIAN_VAULT_PATH, relativePath);
-  fs.mkdirSync(path.dirname(fullPath), { recursive: true });
-  fs.writeFileSync(fullPath, content, "utf-8");
-  return fullPath;
-}
-
-// ── Main ────────────────────────────────────────────────────────────
-
-async function main() {
-  console.log("🔄  Querying Obsidian Sync Map …");
-
-  // Paginate through the database, filtering for Active === true
   const rows = [];
   let startCursor;
   do {
@@ -161,22 +72,19 @@ async function main() {
 
   for (const row of rows) {
     const props = row.properties;
-
-    // Expected columns: "Name" (title), "Vault Path" (rich_text), "Active" (checkbox)
     const name = richTextToPlain(props.Name?.title);
     const vaultPath = richTextToPlain(props["Vault Path"]?.rich_text);
 
     if (!name || !vaultPath) {
-      console.warn(`⚠️  Skipping row ${row.id} — missing Name or Vault Path.`);
+      console.warn(`   Skipping row ${row.id} — missing Name or Vault Path.`);
       skipped++;
       continue;
     }
 
     try {
-      const blocks = await fetchAllChildren(row.id);
+      const blocks = await fetchAllChildren(notion, row.id);
       const md = blocksToMarkdown(blocks);
 
-      // Build frontmatter
       const frontmatter = [
         "---",
         `title: "${name}"`,
@@ -187,15 +95,48 @@ async function main() {
 
       const fullContent = `${frontmatter}\n\n${md}\n`;
       const dest = writeMarkdown(vaultPath, fullContent);
-      console.log(`✅  ${name} → ${dest}`);
+      console.log(`   ✅  ${name} → ${dest}`);
       synced++;
     } catch (err) {
-      console.error(`❌  Error syncing "${name}":`, err.message);
+      console.error(`   ❌  Error syncing "${name}":`, err.message);
       skipped++;
     }
   }
 
-  console.log(`\n🏁  Done. Synced: ${synced}, Skipped: ${skipped}`);
+  return { synced, skipped };
+}
+
+// ── Main ────────────────────────────────────────────────────────────
+
+async function main() {
+  console.log("Notion → Obsidian Sync");
+  console.log("=".repeat(50));
+  console.log("");
+
+  const results = {};
+
+  // 1. Original Sync Map
+  results.syncMap = await syncSyncMap();
+
+  // 2. Speech Registry
+  results.speeches = await syncSpeeches(notion);
+
+  // 3. Meeting Log
+  results.meetings = await syncMeetings(notion);
+
+  // 4. Pathways Dashboard
+  results.dashboard = await syncDashboard(notion);
+
+  // Summary
+  console.log("");
+  console.log("=".repeat(50));
+  console.log("Summary:");
+  console.log(`  Sync Map:  ${results.syncMap.synced} synced, ${results.syncMap.skipped} skipped`);
+  console.log(`  Speeches:  ${results.speeches.synced} synced, ${results.speeches.skipped} skipped`);
+  console.log(`  Meetings:  ${results.meetings.synced} synced, ${results.meetings.skipped} skipped`);
+  console.log(`  Dashboard: ${results.dashboard ? "generated" : "skipped"}`);
+  console.log("");
+  console.log("Done.");
 }
 
 main().catch((err) => {
